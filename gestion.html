@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Gestion - GUIDEGUE ELYSEE</title>
+<link rel="stylesheet" href="style.css">
+<style>
+.wrap{max-width:1100px;margin:25px auto;padding:0 15px}.wrap h1{color:#003087;margin-bottom:15px}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
+.tabs button{padding:10px 15px;border:0;border-radius:8px;background:#fff;color:#003087;font-weight:bold;cursor:pointer}
+.tabs button.on{background:#003087;color:#FFD700}
+.box{background:#fff;border-radius:12px;padding:16px;box-shadow:0 2px 8px rgba(0,48,135,.12);margin-bottom:15px;overflow-x:auto}
+.box h3{color:#003087;margin-bottom:8px}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+input,select,textarea{padding:9px;border:2px solid #dde6f7;border-radius:8px;font-size:14px;flex:1 1 130px;min-width:0}
+textarea{width:100%;flex-basis:100%;min-height:70px;font-family:inherit}
+.b{padding:9px 14px;border:0;border-radius:8px;background:#003087;color:#fff;cursor:pointer;font-weight:bold}
+.b.ok{background:#1e8449}.b.red{background:#c0392b}
+table{width:100%;border-collapse:collapse}th,td{padding:8px;text-align:left;border-bottom:1px solid #eef2fb;font-size:13px}
+th{background:#003087;color:#fff}.muted{color:#777;font-size:13px}.err{color:#c0392b;font-weight:bold}
+.tag{padding:2px 8px;border-radius:10px;background:#eef2fb;font-size:12px}.tag.v{background:#d4efdf;color:#1e8449}
+</style>
+</head>
+<body>
+<header><nav><div class="logo">GUIDEGUE ELYSEE</div>
+<ul><li><a href="index.html">Accueil</a></li><li><a href="suivi.html">Suivi</a></li><li><a href="gestion.html">Gestion</a></li></ul></nav></header>
+<div class="wrap"><h1>🏢 Gestion de l'entreprise</h1><div id="msg"></div><div class="tabs" id="tabs"></div><div id="view"></div></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+/* ====== À MODIFIER ====== */
+const SUPABASE_URL='COLLEZ_ICI_VOTRE_URL_SUPABASE';
+const SUPABASE_ANON_KEY='COLLEZ_ICI_VOTRE_CLE_ANON_PUBLIQUE'; // clé "anon" publique, jamais la clé "service_role"
+const COMPANY='NOM DE VOTRE ENTREPRISE';
+const COMPANY_INFO="N'Djaména, Tchad · Tél : +235 xx xx xx xx";
+/* ======================= */
+const CONFIGURED=!SUPABASE_URL.startsWith('COLLEZ');
+const sb=CONFIGURED?supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY):null;
+let me=null,tab='act',day=new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const dt=x=>new Date(x).toLocaleString('fr-FR');const money=n=>Number(n||0).toLocaleString('fr-FR')+' FCFA';
+const isStaff=()=>['employe','controleur','direction'].includes(me.role),isCtl=()=>['controleur','direction'].includes(me.role),isDir=()=>me.role==='direction';
+const say=(t,bad)=>{$('#msg').innerHTML=t?`<div class="box ${bad?'err':''}">${esc(t)}</div>`:''};
+const fail=e=>{if(e){say('Erreur : '+(e.message||e),true);return true}return false};
+
+async function boot(){
+ const{data:{session}}=await sb.auth.getSession();
+ if(!session){me=null;return render()}
+ const{data,error}=await sb.from('profiles').select('*').eq('id',session.user.id).single();
+ if(fail(error))return;me=data;render();
+}
+function tabsFor(){const t=[['act','📝 Activités'],['stock','📦 Stock'],['caisse','💰 Caisse'],['profil','👤 Mon profil']];
+ if(isCtl())t.push(['recus','🧾 Reçus']);if(isDir())t.push(['equipe','👥 Équipe']);return t}
+async function render(){
+ if(!me){$('#tabs').innerHTML='';return $('#view').innerHTML=loginView()}
+ if(!isStaff()){$('#tabs').innerHTML='<button data-act="out">Se déconnecter</button>';return $('#view').innerHTML='<div class="box"><h3>Compte en attente</h3>Votre compte est créé. La direction doit vous attribuer un rôle avant que vous puissiez travailler.</div>'}
+ $('#tabs').innerHTML=tabsFor().map(t=>`<button data-tab="${t[0]}" class="${tab===t[0]?'on':''}">${t[1]}</button>`).join('')+'<button data-act="out">Quitter</button>';
+ $('#view').innerHTML='<p class="muted">Chargement…</p>';
+ $('#view').innerHTML=await({act:vAct,stock:vStock,caisse:vCaisse,profil:vProfil,recus:vRecus,equipe:vEquipe}[tab])();
+}
+const loginView=()=>`<div class="box"><h3>Connexion</h3><div class="row" id="lg"><input name="name" placeholder="Nom complet (pour créer un compte)"><input name="email" type="email" placeholder="Email"><input name="pw" type="password" placeholder="Mot de passe (8 caractères min.)">
+<button class="b" data-act="in">Se connecter</button><button class="b ok" data-act="up">Créer mon compte</button></div></div>`;
+
+async function vAct(){
+ let q=sb.from('activites').select('*,profiles(full_name)').order('id',{ascending:false}).limit(60);
+ if(me.role==='employe')q=q.eq('employe_id',me.id);const{data,error}=await q;if(fail(error))return'';
+ return `<div class="box"><h3>Mon travail du jour</h3><div class="row" id="fa"><input name="description" placeholder="Travail fait / produit vendu"><input name="quantite" type="number" min="1" value="1" style="flex:0 0 80px"><input name="montant" type="number" min="0" placeholder="Montant"><button class="b" data-act="addact">Enregistrer</button></div>
+ <p class="muted">Une activité n'est comptée qu'après validation du contrôleur.</p></div>
+ <div class="box"><table><tr><th>Jour</th><th>Employé</th><th>Travail</th><th>Qté</th><th>Montant</th><th>Statut</th><th></th></tr>`+
+ data.map(a=>`<tr><td>${a.jour}</td><td>${esc(a.profiles?.full_name)}</td><td>${esc(a.description)}</td><td>${a.quantite}</td><td>${money(a.montant)}</td>
+ <td><span class="tag ${a.statut==='valide'?'v':''}">${a.statut==='valide'?'✔ validé '+dt(a.valide_le):'en attente'}</span></td>
+ <td>${isCtl()&&a.statut!=='valide'?`<button class="b ok" data-act="valid" data-id="${a.id}">Valider</button>`:''}${isDir()?` <button class="b red" data-act="delact" data-id="${a.id}">✕</button>`:''}</td></tr>`).join('')+'</table></div>'}
+
+async function vStock(){
+ const{data:m,error}=await sb.from('materiaux').select('*').order('nom');if(fail(error))return'';
+ const{data:h}=await sb.from('mouvements').select('*,materiaux(nom,unite,lieu),profiles(full_name)').order('id',{ascending:false}).limit(40);
+ const opts=m.map(x=>`<option value="${x.id}">${esc(x.nom)} (${esc(x.lieu)} : ${x.quantite} ${esc(x.unite)})</option>`).join('');
+ return `<div class="box"><h3>Stock actuel</h3><table><tr><th>Matériau</th><th>Lieu</th><th>Quantité</th></tr>${m.map(x=>`<tr><td>${esc(x.nom)}</td><td>${esc(x.lieu)}</td><td><b>${x.quantite}</b> ${esc(x.unite)}</td></tr>`).join('')||'<tr><td colspan="3" class="muted">Stock vide.</td></tr>'}</table></div>
+ <div class="box" id="fi"><h3>⬇️ Arrivée de matériel / produits (date et heure enregistrées automatiquement)</h3><div class="row">
+ <select name="mid"><option value="">Nouveau matériau…</option>${opts}</select><input name="nom" placeholder="Nom (si nouveau)"><input name="unite" placeholder="Unité (planche, sac...)" style="flex:0 0 120px">
+ <select name="lieu"><option value="atelier">Atelier</option><option value="boutique">Boutique</option></select><input name="q" type="number" min="1" placeholder="Nombre"><input name="tiers" placeholder="Fournisseur"><button class="b ok" data-act="arr">Enregistrer l'arrivée</button></div></div>
+ <div class="box" id="fo"><h3>⬆️ Sortie de matériel pour un travail</h3><div class="row"><select name="mid">${opts}</select><input name="q" type="number" min="1" placeholder="Nombre">
+ <input name="tiers" placeholder="Nom de la personne qui prend"><input name="adresse" placeholder="Son adresse"><input name="motif" placeholder="Travail concerné">
+ <label class="muted" style="flex:1 1 100%">Preuve (photo de la pièce d'identité ou du bon signé) : <input name="proof" type="file" accept="image/*,application/pdf"></label>
+ <button class="b red" data-act="out2">Enregistrer la sortie</button></div></div>
+ <div class="box"><h3>Historique</h3><table><tr><th>Date et heure</th><th>Type</th><th>Matériau</th><th>Qté</th><th>Personne</th><th>Adresse</th><th>Motif</th></tr>`+
+ (h||[]).map(x=>`<tr><td>${dt(x.date_heure)}</td><td>${x.type==='arrivee'?'⬇️ arrivée':'⬆️ sortie'}</td><td>${esc(x.materiaux?.nom)} (${esc(x.materiaux?.lieu)})</td><td>${x.quantite}</td><td>${esc(x.tiers)}</td><td>${esc(x.adresse)}</td><td>${esc(x.motif)}</td></tr>`).join('')+'</table></div>'}
+
+async function vCaisse(){
+ const a=new Date(day+'T00:00:00'),b=new Date(a.getTime()+864e5);
+ const{data,error}=await sb.from('caisse').select('*,profiles(full_name)').gte('date_heure',a.toISOString()).lt('date_heure',b.toISOString()).order('date_heure');if(fail(error))return'';
+ const rec=data.filter(x=>x.type==='recette').reduce((s,x)=>s+Number(x.montant),0),dec=data.filter(x=>x.type==='decaissement').reduce((s,x)=>s+Number(x.montant),0);
+ return `<div class="box" id="fc"><h3>Recette ou décaissement</h3><div class="row"><select name="type"><option value="recette">Recette (entrée)</option><option value="decaissement">Décaissement (sortie)</option></select>
+ <input name="montant" type="number" min="1" placeholder="Montant"><input name="libelle" placeholder="Motif / détail"><button class="b" data-act="addcaisse">Enregistrer</button></div></div>
+ <div class="box"><div class="row"><label>Jour : <input type="date" id="day" value="${day}"></label></div>
+ <p><b>Recettes :</b> ${money(rec)} · <b>Décaissements :</b> ${money(dec)} · <b>Solde :</b> ${money(rec-dec)}</p>
+ <table><tr><th>Heure</th><th>Type</th><th>Détail</th><th>Montant</th><th>Saisi par</th><th></th></tr>${data.map(x=>`<tr><td>${new Date(x.date_heure).toLocaleTimeString('fr-FR')}</td><td>${x.type}</td><td>${esc(x.libelle)}</td><td>${money(x.montant)}</td><td>${esc(x.profiles?.full_name)}</td>
+ <td>${isDir()?`<button class="b red" data-act="delcaisse" data-id="${x.id}">✕</button>`:''}</td></tr>`).join('')}</table></div>`}
+
+async function vProfil(){
+ const lock=!!(me.address&&me.address.trim());
+ return `<div class="box" id="fp"><h3>${esc(me.full_name)} <span class="tag">${me.role}</span></h3><p class="muted">${esc(me.email)}</p>
+ ${lock?`<p><b>Adresse :</b> ${esc(me.address)}</p><p class="muted">🔒 Adresse enregistrée définitivement. Toute modification doit être accordée par la direction.</p>`
+ :`<div class="row"><input name="address" placeholder="Votre adresse complète"><button class="b" data-act="addr">Enregistrer (définitif)</button></div>`}</div>`}
+
+async function vEquipe(){
+ const{data,error}=await sb.from('profiles').select('*').order('created_at');if(fail(error))return'';
+ return `<div class="box"><h3>Équipe (direction)</h3><table><tr><th>Nom</th><th>Email</th><th>Rôle</th><th>Adresse</th><th></th></tr>`+
+ data.map(p=>`<tr data-p="${p.id}"><td>${esc(p.full_name)}</td><td>${esc(p.email)}</td><td><select name="role">${['en_attente','employe','controleur','direction'].map(r=>`<option ${p.role===r?'selected':''}>${r}</option>`).join('')}</select></td>
+ <td><input name="address" value="${esc(p.address)}"></td><td><button class="b ok" data-act="saveP">Enregistrer</button></td></tr>`).join('')+'</table></div>'}
+
+async function vRecus(){
+ const{data,error}=await sb.from('recus').select('*').order('id',{ascending:false}).limit(30);if(fail(error))return'';
+ return `<div class="box" id="fr"><h3>Nouveau reçu client</h3><div class="row"><input name="client" placeholder="Nom du client"><input name="tel" placeholder="Téléphone (avec indicatif, ex 23569...)"><input name="mail" type="email" placeholder="Email du client">
+ <textarea name="lignes" placeholder="Une ligne par article : désignation ; quantité ; prix unitaire&#10;Penderie ; 1 ; 45000"></textarea><button class="b ok" data-act="addrecu">Créer le reçu</button></div></div>
+ <div class="box"><table><tr><th>N°</th><th>Date</th><th>Client</th><th>Total</th><th></th></tr>${data.map(r=>`<tr><td>${r.numero}</td><td>${dt(r.date_heure)}</td><td>${esc(r.client)}</td><td>${money(r.total)}</td>
+ <td><button class="b" data-act="pdf" data-id="${r.id}">PDF</button> <button class="b ok" data-act="send" data-id="${r.id}">Envoyer</button></td></tr>`).join('')}</table></div>`}
+
+function buildPdf(r){
+ const {jsPDF}=window.jspdf,d=new jsPDF(),W=210;
+ d.setFillColor(0,48,135);d.rect(0,0,W,28,'F');d.setTextColor(255,215,0);d.setFontSize(18);d.text(COMPANY,14,14);d.setFontSize(9);d.setTextColor(255,255,255);d.text(COMPANY_INFO,14,22);
+ d.setTextColor(0,0,0);d.setFontSize(15);d.text('REÇU N° '+String(r.numero).padStart(5,'0'),14,42);d.setFontSize(10);
+ d.text('Date : '+dt(r.date_heure),14,50);d.text('Client : '+r.client+(r.telephone?'   Tél : '+r.telephone:''),14,57);
+ let y=70;d.setFillColor(230,236,250);d.rect(14,y-6,182,8,'F');d.setFont(undefined,'bold');d.text('Désignation',16,y);d.text('Qté',120,y);d.text('P.U.',140,y);d.text('Total',170,y);d.setFont(undefined,'normal');y+=9;
+ r.lignes.forEach(l=>{d.text(String(l.d).slice(0,60),16,y);d.text(String(l.q),120,y);d.text(String(l.p),140,y);d.text(String(l.q*l.p),170,y);y+=7});
+ d.line(14,y,196,y);d.setFontSize(13);d.setFont(undefined,'bold');d.text('TOTAL : '+Number(r.total).toLocaleString('fr-FR')+' FCFA',120,y+9);
+ // cachet numérique
+ const cx=45,cy=y+40;d.setDrawColor(0,48,135);d.setLineWidth(.8);d.circle(cx,cy,20);d.circle(cx,cy,17);d.setFont(undefined,'bold');d.setFontSize(7);d.setTextColor(0,48,135);
+ d.text(COMPANY.slice(0,22),cx,cy-8,{align:'center'});d.text('CACHET NUMÉRIQUE',cx,cy-2,{align:'center'});d.text('N° '+r.numero+' · '+r.code,cx,cy+4,{align:'center'});d.text(new Date(r.date_heure).toLocaleDateString('fr-FR'),cx,cy+10,{align:'center'});
+ d.setFont(undefined,'normal');d.setTextColor(100);d.setFontSize(8);d.text("Document électronique. Code d'authenticité : "+r.code+'. Merci de votre confiance.',14,285);
+ return d}
+async function getRecu(id){const{data,error}=await sb.from('recus').select('*').eq('id',id).single();if(fail(error))return null;return data}
+
+document.addEventListener('click',async e=>{
+ const t=e.target.closest('[data-tab],[data-act]');if(!t)return;say('');
+ if(t.dataset.tab){tab=t.dataset.tab;return render()}
+ const a=t.dataset.act,root=t.closest('.box')||document,tr=t.closest('tr'),v=n=>{const el=root.querySelector('[name='+n+']');return el?el.value.trim():''};
+ const done=async r=>{if(!fail(r&&r.error))render()};
+ if(a==='in'){const r=await sb.auth.signInWithPassword({email:v('email'),password:v('pw')});if(fail(r.error))return;return boot()}
+ if(a==='up'){if(v('pw').length<8||!v('name'))return say('Nom et mot de passe (8 caractères min.) obligatoires.',true);
+  const r=await sb.auth.signUp({email:v('email'),password:v('pw'),options:{data:{full_name:v('name')}}});if(fail(r.error))return;say('Compte créé. Vérifiez votre email si une confirmation est demandée, puis connectez-vous.');return}
+ if(a==='out'){await sb.auth.signOut();me=null;return render()}
+ if(a==='addact'){if(!v('description'))return;return done(await sb.from('activites').insert({description:v('description'),quantite:+v('quantite')||1,montant:+v('montant')||0}))}
+ if(a==='valid')return done(await sb.from('activites').update({statut:'valide'}).eq('id',t.dataset.id));
+ if(a==='delact'&&confirm('Supprimer cette activité ?'))return done(await sb.from('activites').delete().eq('id',t.dataset.id));
+ if(a==='addcaisse'){if(!v('libelle')||!(+v('montant')>0))return say('Montant et motif obligatoires.',true);return done(await sb.from('caisse').insert({type:v('type'),montant:+v('montant'),libelle:v('libelle')}))}
+ if(a==='delcaisse'&&confirm('Supprimer cette ligne de caisse ?'))return done(await sb.from('caisse').delete().eq('id',t.dataset.id));
+ if(a==='addr'){if(!v('address'))return;if(!confirm('Cette adresse sera définitive. Confirmer ?'))return;const r=await sb.from('profiles').update({address:v('address')}).eq('id',me.id);if(fail(r.error))return;return boot()}
+ if(a==='saveP'){const id=tr.dataset.p,g=n=>tr.querySelector('[name='+n+']').value;return done(await sb.from('profiles').update({role:g('role'),address:g('address')}).eq('id',id))}
+ if(a==='arr'){let id=v('mid');const q=+v('q');if(!(q>0))return say('Indiquez le nombre.',true);
+  if(!id){if(!v('nom'))return say('Choisissez ou saisissez un matériau.',true);
+   const r=await sb.from('materiaux').upsert({nom:v('nom'),unite:v('unite')||'pièce',lieu:v('lieu'),quantite:0},{onConflict:'nom,lieu',ignoreDuplicates:true}).select();if(fail(r.error))return;
+   const f=await sb.from('materiaux').select('id').eq('nom',v('nom')).eq('lieu',v('lieu')).single();if(fail(f.error))return;id=f.data.id}
+  return done(await sb.from('mouvements').insert({materiau_id:+id,type:'arrivee',quantite:q,tiers:v('tiers')}))}
+ if(a==='out2'){const q=+v('q'),f=root.querySelector('[name=proof]').files[0];
+  if(!v('mid')||!(q>0)||!v('tiers')||!v('adresse')||!f)return say('Matériau, nombre, nom, adresse et preuve sont obligatoires.',true);
+  const path=Date.now()+'_'+f.name.replace(/[^\w.]/g,'_');const up=await sb.storage.from('preuves').upload(path,f);if(fail(up.error))return;
+  return done(await sb.from('mouvements').insert({materiau_id:+v('mid'),type:'sortie',quantite:q,tiers:v('tiers'),adresse:v('adresse'),motif:v('motif'),justificatif:path}))}
+ if(a==='addrecu'){const L=v('lignes').split('\n').map(s=>s.split(';').map(x=>x.trim())).filter(x=>x[0]).map(x=>({d:x[0],q:+x[1]||1,p:+x[2]||0}));
+  if(!v('client')||!L.length)return say('Client et au moins une ligne obligatoires.',true);
+  return done(await sb.from('recus').insert({client:v('client'),telephone:v('tel'),email:v('mail'),lignes:L,total:L.reduce((s,l)=>s+l.q*l.p,0)}))}
+ if(a==='pdf'||a==='send'){const r=await getRecu(t.dataset.id);if(!r)return;const doc=buildPdf(r),name='Recu-'+r.numero+'.pdf';
+  if(a==='pdf')return doc.save(name);
+  const file=new File([doc.output('blob')],name,{type:'application/pdf'}),txt=`Bonjour ${r.client}, voici votre reçu n°${r.numero} de ${COMPANY} (${money(r.total)}).`;
+  if(navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file],title:name,text:txt})}catch(x){}return}
+  doc.save(name);const enc=encodeURIComponent(txt),tel=(r.telephone||'').replace(/\D/g,'');
+  $('#msg').innerHTML=`<div class="box">PDF téléchargé : joignez-le dans l'application choisie.<div class="row"><a class="b ok" target="_blank" href="https://wa.me/${tel}?text=${enc}">WhatsApp</a><a class="b" target="_blank" href="https://t.me/share/url?url=${encodeURIComponent(location.origin)}&text=${enc}">Telegram</a><a class="b" href="mailto:${esc(r.email||'')}?subject=${encodeURIComponent('Reçu n°'+r.numero)}&body=${enc}">Email</a></div></div>`}
+});
+document.addEventListener('change',e=>{if(e.target.id==='day'){day=e.target.value;render()}});
+if(!CONFIGURED)say('Configuration requise : renseignez SUPABASE_URL et SUPABASE_ANON_KEY en haut de ce fichier.',true);else boot();
+</script>
+</body>
+</html>
